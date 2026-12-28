@@ -49,11 +49,19 @@ public class SignInController {
 
 	private String redirectUri() { return cfg.publicUrl() + "/callback"; }
 
+	/** ?app=<id> survives sign-in, so a "Manage people" link from an SSO welcome page opens that app. */
+	private static final String S_WANTED_APP = "wantedApp";
+
+	private static String appParam(String app) {
+		return app != null && app.matches("[A-Za-z0-9_-]{1,40}") ? app : null;
+	}
+
 	@GetMapping("/login")
-	public String login(HttpServletRequest req) {
+	public String login(HttpServletRequest req, @RequestParam(required = false) String app) {
 		HttpSession old = req.getSession(false);
 		if (old != null) old.invalidate();
 		HttpSession s = req.getSession(true);
+		if (appParam(app) != null) s.setAttribute(S_WANTED_APP, appParam(app));
 		String state = token(24), nonce = token(24), verifier = token(48);
 		s.setAttribute(S_STATE, state);
 		s.setAttribute(S_NONCE, nonce);
@@ -73,6 +81,7 @@ public class SignInController {
 			return "redirect:" + cfg.publicUrl() + "/?signin=failed";
 		}
 		String verifier = (String) s.getAttribute(S_VERIFIER), nonce = (String) s.getAttribute(S_NONCE);
+		String wanted = appParam((String) s.getAttribute(S_WANTED_APP));
 		String form = "grant_type=authorization_code&code=" + enc(code) + "&redirect_uri=" + enc(redirectUri()) + "&code_verifier=" + enc(verifier);
 		String basic = Base64.getEncoder().encodeToString((cfg.clientId() + ":" + cfg.clientSecret()).getBytes(StandardCharsets.UTF_8));
 		HttpResponse<String> r = HTTP.send(HttpRequest.newBuilder(URI.create(cfg.oauth2InternalUrl() + "/token"))
@@ -109,7 +118,7 @@ public class SignInController {
 		n.setAttribute(S_CHECKED, System.currentTimeMillis());
 		n.setAttribute(S_CSRF, token(32));
 		log.info("signed in: {}", ut.getUserName());
-		return "redirect:" + cfg.publicUrl() + "/";
+		return "redirect:" + cfg.publicUrl() + "/" + (wanted != null ? "?app=" + wanted : "");
 	}
 
 	@GetMapping("/logout")
