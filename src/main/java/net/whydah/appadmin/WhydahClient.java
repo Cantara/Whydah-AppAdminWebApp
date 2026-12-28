@@ -59,6 +59,19 @@ public class WhydahClient {
 		return id;
 	}
 
+	/** For /health: never throws, never logs on twice. */
+	public boolean hasApplicationToken() {
+		try { return was().getActiveApplicationTokenId() != null; } catch (RuntimeException e) { return false; }
+	}
+
+	public boolean hasApplicationsMetadata() {
+		try { return was().hasApplicationMetaData(); } catch (RuntimeException e) { return false; }
+	}
+
+	public String defcon() {
+		try { return String.valueOf(was().getDefcon()); } catch (RuntimeException e) { return "UNKNOWN"; }
+	}
+
 	public String appTokenXml() {
 		return was().getActiveApplicationTokenXML();
 	}

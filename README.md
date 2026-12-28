@@ -40,6 +40,13 @@ appadmin.service.password=<its password>
 
 Register the app in Whydah with UAS access, an `OAUTH2_REDIRECT` ACL for `<base>/appadmin/callback`, and a role people get so they can sign in to it. It listens on `127.0.0.1:9893` under `/appadmin`; put it behind your reverse proxy at the same path.
 
+## Health
+
+`GET /appadmin/health` is public and has the same shape as the other Whydah services' health pages: `Status` (`OK` when the app
+holds a Whydah application session, otherwise `false`), `Version` (`<version> [Whydah-AppAdminWebApp - <host addresses>]`),
+`DEFCON`, `STS`, `UAS`, `hasApplicationToken`, `hasApplicationsMetadata`, `now` and `running since`. It shows nothing secret
+and nothing about users.
+
 ## License
 
 Apache License 2.0
