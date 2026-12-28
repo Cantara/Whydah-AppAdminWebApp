@@ -1,0 +1,42 @@
+# Whydah-AppAdminWebApp
+
+App owners manage their own [Whydah](https://github.com/Cantara/Whydah) apps: who has access, which roles they have, and who else may administer the app. It is the self-service counterpart of [Whydah-UserAdminWebApp](https://github.com/Cantara/Whydah-UserAdminWebApp), which stays the tool for Whydah's own administrators.
+
+Live demo (development server): https://whydahdev.cantara.no/appadmin/
+
+## How it works
+
+- **An app admin** is a person holding the role `UserAdmin` on that app. They see and manage only the apps they administer.
+- **The superadmin** (by default `WhydahUserAdmin` on UserAdminWebApp, `2219`) can manage every manageable app.
+- **An app's role list** is its own list of available roles in Whydah, the same list UserAdminWebApp edits. A person has a role when they hold a role entry with that name for the app.
+- **Whydah's core apps** are never manageable here: those tagged `HIDDEN`, plus `appadmin.excluded-apps`.
+- **Sign-in** goes through Whydah-OAuth2Service as an ordinary client (authorization code + PKCE, code exchanged server-side). The ID token's `usertoken_id` is confirmed at STS, and the session ends when the Whydah session does.
+- **Authority is re-read from UAS on every request**, so taking someone's `UserAdmin` role away takes effect at once. Every change is one line on the `AUDIT.appadmin` logger.
+- **Changes are made through a service account** (a Whydah user with `WhydahUserAdmin`); the app itself needs UAS access (`whydahUASAccess`).
+
+Features: search people, add them, change their roles, make them app admins, remove them; add, rename (for everyone who has it) and remove roles. Planned: the per-app post-quantum ID token switch (try, prove, switch on, switch off).
+
+Started from the Elprint SSO's built-in app admin (`/sso/admin`).
+
+## Running
+
+Java 21+ (runs on Java 25). `mvn package` builds `target/Whydah-AppAdminWebApp.jar`.
+
+Put the installation's settings in `appadmin_override.properties` in the working directory (never commit it):
+
+```properties
+appadmin.base-url=https://your-whydah.example
+appadmin.oauth2-internal-url=http://localhost:9898/oauth2
+appadmin.app.id=<this app's Whydah application id>
+appadmin.app.secret=<its secret>
+appadmin.oauth2.client-id=<its OAuth2 client id>
+appadmin.oauth2.client-secret=<its secret>
+appadmin.service.username=<service account>
+appadmin.service.password=<its password>
+```
+
+Register the app in Whydah with UAS access, an `OAUTH2_REDIRECT` ACL for `<base>/appadmin/callback`, and a role people get so they can sign in to it. It listens on `127.0.0.1:9893` under `/appadmin`; put it behind your reverse proxy at the same path.
+
+## License
+
+Apache License 2.0

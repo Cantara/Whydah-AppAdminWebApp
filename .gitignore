@@ -1,0 +1,5 @@
+target/
+*.iml
+.idea/
+appadmin_override.properties
+cp.txt
