@@ -4,14 +4,19 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import net.whydah.sso.application.mappers.ApplicationTagMapper;
+import net.whydah.sso.application.types.Tag;
 import net.whydah.sso.commands.adminapi.application.CommandGetApplication;
 import net.whydah.sso.commands.adminapi.application.CommandUpdateApplication;
+import net.whydah.sso.commands.adminapi.user.CommandAddUser;
 import net.whydah.sso.commands.adminapi.user.CommandListUsers;
 import net.whydah.sso.commands.adminapi.user.role.CommandAddUserRole;
 import net.whydah.sso.commands.adminapi.user.role.CommandDeleteUserRole;
 import net.whydah.sso.commands.adminapi.user.role.CommandGetUserRoles;
 import net.whydah.sso.commands.adminapi.user.role.CommandUpdateUserRole;
+import net.whydah.sso.user.mappers.UserIdentityMapper;
 import net.whydah.sso.user.mappers.UserRoleMapper;
+import net.whydah.sso.user.types.UserIdentity;
 import net.whydah.sso.user.types.UserApplicationRoleEntry;
 import org.springframework.stereotype.Component;
 
@@ -131,13 +136,34 @@ public class UasDirectory implements AppAdmin.Directory {
 		if (!Boolean.TRUE.equals(new CommandDeleteUserRole(uas(), app(), admin(), uid, roleId).execute())) throw new IllegalStateException("UAS refused to delete a role of " + uid);
 	}
 
-	/** Rewrites only the app's roles list (everything else, its secret included, goes back as UAS gave it). */
-	@Override
-	public void setRoleNames(String appId, List<String> names) {
+	private static final String ACCESS_TAG = "ACCESS", INVITED = "INVITED";
+
+	/**
+	 * The app as UAS has it, for a read-modify-write. Refuses when the secret comes back masked: writing
+	 * that back would replace the real secret and lock the app out of STS.
+	 */
+	private ObjectNode application(String appId) throws Exception {
 		String json = new CommandGetApplication(uas(), app(), admin(), appId).execute();
 		if (json == null) throw new IllegalStateException("UAS did not return application " + appId);
+		ObjectNode a = (ObjectNode) JSON.readTree(json);
+		String secret = a.path("security").path("secret").asText("");
+		if (!secret.isEmpty() && secret.chars().allMatch(c -> c == '*')) {
+			throw new IllegalStateException("UAS returned application " + appId + " with its secret masked; not writing it back");
+		}
+		return a;
+	}
+
+	private void write(String appId, ObjectNode a) throws Exception {
+		if (new CommandUpdateApplication(uas(), app(), admin(), appId, JSON.writeValueAsString(a)).execute() == null) {
+			throw new IllegalStateException("UAS refused to update application " + appId);
+		}
+	}
+
+	/** Rewrites only the app's roles list (everything else, its secret and tags included, goes back as UAS gave it). */
+	@Override
+	public void setRoleNames(String appId, List<String> names) {
 		try {
-			ObjectNode a = (ObjectNode) JSON.readTree(json);
+			ObjectNode a = application(appId);
 			Map<String, String> ids = new LinkedHashMap<>();
 			JsonNode adminEntry = null;
 			for (JsonNode r : a.path("roles")) {
@@ -155,9 +181,64 @@ public class UasDirectory implements AppAdmin.Directory {
 			if (names.stream().noneMatch(n -> n.equals(a.path("defaultRoleName").asText(""))) && a.hasNonNull("defaultRoleName")) {
 				a.put("defaultRoleName", names.isEmpty() ? "" : names.get(0));
 			}
-			if (new CommandUpdateApplication(uas(), app(), admin(), appId, JSON.writeValueAsString(a)).execute() == null) {
-				throw new IllegalStateException("UAS refused to update application " + appId);
+			write(appId, a);
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("Could not update application " + appId, e);
+		}
+	}
+
+	@Override
+	public String createUser(String username, String firstName, String lastName, String email) {
+		UserIdentity u = new UserIdentity();
+		u.setUsername(username);
+		u.setFirstName(firstName);
+		u.setLastName(lastName);
+		u.setEmail(email);
+		u.setCellPhone("");
+		// the same shape a first Google sign-in creates, so that sign-in later finds this user by email
+		u.setPersonRef(UUID.randomUUID().toString());
+		String json = new CommandAddUser(uas(), app(), admin(), UserIdentityMapper.toJsonWithoutUID(u)).execute();
+		if (json == null) throw new IllegalStateException("UAS refused to create the user");
+		try {
+			String uid = JSON.readTree(json).path("uid").asText("");
+			if (uid.isEmpty()) {
+				AppAdmin.User x = findExact(username);
+				uid = x == null ? "" : x.uid();
 			}
+			return uid;
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("Could not read the new user", e);
+		}
+	}
+
+	@Override
+	public boolean invitedOnly(String appId) {
+		for (JsonNode a : applicationList()) {
+			if (!appId.equals(a.path("id").asText())) continue;
+			for (Tag t : ApplicationTagMapper.getTagList(a.path("tags").asText(""))) {
+				if (ACCESS_TAG.equalsIgnoreCase(t.getName())) return INVITED.equalsIgnoreCase(t.getValue());
+			}
+			return false;
+		}
+		throw new IllegalStateException("UAS does not know application " + appId);
+	}
+
+	/** Adds or removes the tag ACCESS_INVITED; every other tag stays as it is. */
+	@Override
+	public void setInvitedOnly(String appId, boolean invitedOnly) {
+		try {
+			ObjectNode a = application(appId);
+			List<Tag> list = new ArrayList<>();
+			for (Tag t : ApplicationTagMapper.getTagList(a.path("tags").asText(""))) {
+				if (!ACCESS_TAG.equalsIgnoreCase(t.getName())) list.add(t);
+			}
+			if (invitedOnly) list.add(new Tag(ACCESS_TAG, INVITED));
+			a.put("tags", ApplicationTagMapper.toApplicationTagString(list));
+			write(appId, a);
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {

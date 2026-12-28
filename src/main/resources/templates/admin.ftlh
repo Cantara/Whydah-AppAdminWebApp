@@ -6,7 +6,7 @@
     <title>Manage your apps · Whydah</title><meta name="robots" content="noindex">
     <link rel="stylesheet" href="appadmin.css">
 </head>
-<body data-csrf="${csrf}" data-me="${myUid}" data-load-error="${loadError?c}">
+<body data-csrf="${csrf}" data-me="${myUid}" data-load-error="${loadError?c}" data-add-new="${addNew?c}" data-access="${accessSetting?c}">
 <header class="top"><div class="wrap">
     <a class="brand" href="./">Whydah <span>app admin</span></a>
     <div class="who"><span>Signed in as <strong>${realname}</strong><#if superadmin> · superadmin</#if></span><a href="logout">Sign out</a></div>
@@ -34,6 +34,13 @@
         </nav>
 
         <div data-panel="people">
+            <div class="box" id="access-box" hidden>
+                <h2>Who can sign in</h2>
+                <div class="checks" role="radiogroup" aria-label="Who can sign in">
+                    <label><input type="radio" name="access" value="false"> Anyone with an account (they get the role user the first time)</label>
+                    <label><input type="radio" name="access" value="true"> Only people added here</label>
+                </div>
+            </div>
             <div class="box">
                 <h2>Add someone</h2>
                 <form class="find" id="find-form" role="search">
@@ -41,6 +48,7 @@
                 </form>
                 <p class="help">Start typing: matches appear as you type. Whydah administrators never show here.</p>
                 <div class="hits" id="found" role="list" aria-live="polite" hidden></div>
+                <p class="help" id="new-hint" hidden>Not in Whydah yet? <a href="#" id="new-open">Add someone new</a> by email: they sign in with Google or Microsoft and find their access ready.</p>
             </div>
             <h2 id="list-title">People with access</h2>
             <div class="list" id="list"></div>
@@ -81,6 +89,11 @@
     <form class="dlg" method="dialog" id="dlg-form">
         <h2 id="dlg-title">Roles</h2>
         <div id="dlg-person"></div>
+        <div id="dlg-new" hidden>
+            <label class="field">Email<input id="dn-email" type="email" maxlength="200" autocomplete="off"></label>
+            <label class="field">First name<input id="dn-first" type="text" maxlength="60" autocomplete="off"></label>
+            <label class="field">Last name<input id="dn-last" type="text" maxlength="60" autocomplete="off"></label>
+        </div>
         <div class="group">Roles in this app</div>
         <div class="checks" id="dlg-roles"></div>
         <div class="group">Admin</div>
@@ -216,16 +229,18 @@
         state = s;
         var a = app();
         show('dlg-err', '');
-        $('dlg-title').textContent = (s.mode === 'add' ? 'Add to ' : 'Roles in ') + a.name;
+        $('dlg-title').textContent = (s.mode === 'edit' ? 'Roles in ' : 'Add to ') + a.name;
         var person = $('dlg-person'); person.textContent = '';
-        person.appendChild(el('div', 'name', s.user.name)); person.appendChild(el('div', 'sub', s.user.email || s.user.username));
+        $('dlg-new').hidden = s.mode !== 'new';
+        if (s.mode === 'new') { $('dn-email').value = ''; $('dn-first').value = ''; $('dn-last').value = ''; }
+        else { person.appendChild(el('div', 'name', s.user.name)); person.appendChild(el('div', 'sub', s.user.email || s.user.username)); }
         var box = $('dlg-roles'); box.textContent = '';
         var names = (a.roles || []).slice();
         (s.roles || []).forEach(function (r) { if (names.indexOf(r) < 0) names.push(r); });
         if (!names.length) box.appendChild(el('div', 'help', 'This app has no roles yet. Add some under Roles.'));
         names.forEach(function (n, i) {
             var lab = el('label'), cb = el('input'); cb.type = 'checkbox'; cb.value = n;
-            cb.checked = (s.roles || []).indexOf(n) >= 0 || (s.mode === 'add' && i === 0 && names.length === 1);
+            cb.checked = (s.roles || []).indexOf(n) >= 0 || (s.mode !== 'edit' && i === 0 && (names.length === 1 || a.packed));
             lab.appendChild(cb); lab.appendChild(document.createTextNode(n)); box.appendChild(lab);
         });
         $('dlg-admin').checked = !!s.admin;
@@ -237,8 +252,17 @@
         var a = app(), admin = $('dlg-admin').checked, roles = [];
         Array.prototype.forEach.call($('dlg-roles').querySelectorAll('input[type=checkbox]'), function (cb) { if (cb.checked) roles.push(cb.value); });
         var any = admin || roles.length > 0;
-        if (state.mode === 'add' && !any) { show('dlg-err', 'Choose at least one role.'); return; }
+        if (state.mode !== 'edit' && !any) { show('dlg-err', 'Choose at least one role.'); return; }
         $('dlg-save').disabled = true;
+        if (state.mode === 'new') {
+            var email = $('dn-email').value.trim();
+            post('api/add-new', { app: a.id, email: email, firstName: $('dn-first').value.trim(), lastName: $('dn-last').value.trim(), roles: JSON.stringify(roles), admin: String(admin) }).then(function () {
+                dlg.close(); $('found').hidden = true; $('q').value = '';
+                flash('Added ' + email + ' to ' + a.name + '.');
+                refresh();
+            }).catch(function (e) { $('dlg-save').disabled = false; show('dlg-err', e.message); });
+            return;
+        }
         post('api/save', { app: a.id, uid: state.user.uid, roles: JSON.stringify(roles), admin: String(admin) }).then(function () {
             dlg.close(); $('found').hidden = true; $('q').value = '';
             flash(any ? 'Saved roles for ' + state.user.name + '.' : state.user.name + ' no longer has access to ' + a.name + '.');
@@ -271,6 +295,7 @@
                 who.appendChild(el('div', 'name', d.name));
                 row.appendChild(who);
                 row.appendChild(el('span', 'count', people(d.holders)));
+                if (d.builtIn) { who.appendChild(el('div', 'sub', 'Built in: access to the app, no extra rights.')); list.appendChild(row); return; }
                 var act = el('div', 'actions');
                 var ed = el('button', 'btn ghost', 'Rename'); ed.type = 'button';
                 ed.addEventListener('click', function () { openRename(d); });
@@ -314,7 +339,33 @@
         }).catch(function (e) { $('rd-save').disabled = false; show('rd-err', e.message); });
     });
 
+    // ---------- add someone new ----------
+    if (body.dataset.addNew === 'true') {
+        $('new-hint').hidden = false;
+        $('new-open').addEventListener('click', function (ev) { ev.preventDefault(); openDialog({ mode: 'new', user: { name: '' }, roles: [], admin: false }); });
+    }
+
+    // ---------- who can sign in ----------
+    var accessOn = body.dataset.access === 'true';
+    function loadAccess() {
+        if (!accessOn) return;
+        post('api/access', { app: app().id }).then(function (r) {
+            $('access-box').hidden = false;
+            Array.prototype.forEach.call(document.querySelectorAll('input[name=access]'), function (x) { x.checked = x.value === String(!!r.invitedOnly); });
+        }).catch(fail);
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('input[name=access]'), function (x) {
+        x.addEventListener('change', function () {
+            var a = app(), inv = x.value === 'true';
+            post('api/access-set', { app: a.id, invitedOnly: String(inv) }).then(function () {
+                flash(inv ? 'Only people added here can sign in to ' + a.name + '.' : 'Anyone with an account can sign in to ' + a.name + '.');
+            }).catch(function (e) { fail(e); loadAccess(); });
+        });
+    });
+    sel.addEventListener('change', loadAccess);
+
     load();
+    loadAccess();
 })();
 </script>
 </body>

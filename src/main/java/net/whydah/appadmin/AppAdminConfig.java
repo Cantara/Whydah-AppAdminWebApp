@@ -64,5 +64,10 @@ public class AppAdminConfig {
 		return out;
 	}
 
+	/** Offer "add someone new" (a user with no password who signs in with Google or Microsoft by email). */
+	public boolean addNewPeople() { return Boolean.parseBoolean(get("appadmin.add-new-people", "false")); }
+	/** Offer the "who can sign in" setting (tag ACCESS_INVITED; enforced by the installation's sign-in). */
+	public boolean accessSetting() { return Boolean.parseBoolean(get("appadmin.access-setting", "false")); }
+
 	private static String slash(String u) { return u.endsWith("/") ? u : u + "/"; }
 }

@@ -56,6 +56,20 @@ class AppAdminTest {
 			apps.put(appId, new AppAdmin.App(a.id(), a.name(), a.url(), a.org(), List.copyOf(names)));
 		}
 
+		final Set<String> invited = new java.util.HashSet<>();
+		public String createUser(String username, String firstName, String lastName, String email) {
+			writes++;
+			String uid = "new-" + username;
+			users.put(uid, new AppAdmin.User(uid, username, firstName, lastName, email));
+			return uid;
+		}
+		public boolean invitedOnly(String appId) { return invited.contains(appId); }
+		public void setInvitedOnly(String appId, boolean on) { writes++; if (on) invited.add(appId); else invited.remove(appId); }
+		String value(String uid, String app, String name) {
+			for (AppAdmin.Role r : roles.getOrDefault(uid, List.of())) if (r.appId().equals(app) && r.name().equals(name)) return r.value();
+			return null;
+		}
+
 		void app(String id, String name, String... roleNames) { apps.put(id, new AppAdmin.App(id, name, "https://" + name + "/", "Whydah", List.of(roleNames))); }
 		void user(String uid, String username, String email) { users.put(uid, new AppAdmin.User(uid, username, "F" + uid, "L", email)); }
 		void role(String uid, String app, String name, String value) {
@@ -200,7 +214,7 @@ class AppAdminTest {
 	@Test
 	void roleListIsTheAppsOwn_withHolderCounts() {
 		List<AppAdmin.RoleDef> rs = aa.roles(owner(), "9099");
-		assertEquals(List.of(new AppAdmin.RoleDef("reader", 1), new AppAdmin.RoleDef("editor", 0)), rs);
+		assertEquals(List.of(new AppAdmin.RoleDef("reader", 1, false), new AppAdmin.RoleDef("editor", 0, false)), rs);
 	}
 
 	@Test
@@ -250,5 +264,110 @@ class AppAdminTest {
 		}, "2219", "WhydahUserAdmin", Set.of());
 		assertNotNull(a);
 		assertFalse(dir.writes > 0);
+	}
+
+	// ---------- Elprint style: one app_roles entry per person ----------
+
+	AppAdmin.Actor elprintOwner() {
+		dir.app("3011", "Elprint-Velocity", "app_roles", "quality", "freight");
+		dir.user("eo", "elprint-owner", "eo@x.no");
+		dir.role("eo", "3011", "UserAdmin", "1");
+		dir.user("carol", "carol", "carol@x.no");
+		dir.role("carol", "3011", "app_roles", "user,quality");
+		return aa.actor("eo", "elprint-owner");
+	}
+
+	@Test
+	void elprintApp_showsTheValuesInsideApp_roles_withUserBuiltIn() {
+		AppAdmin.Actor a = elprintOwner();
+		AppAdmin.App app = aa.appsFor(a).get(0);
+		assertTrue(AppAdmin.packed(app));
+		assertEquals(List.of("user", "quality", "freight"), AppAdmin.listed(app));
+		AppAdmin.Member carol = aa.members(a, "3011").stream().filter(m -> m.user().uid().equals("carol")).findFirst().orElseThrow();
+		assertEquals(List.of("user", "quality"), carol.roles());
+		List<AppAdmin.RoleDef> rs = aa.roles(a, "3011");
+		assertEquals("user", rs.get(0).name());
+		assertTrue(rs.get(0).builtIn());
+		assertEquals(1, rs.get(1).holders());
+		assertFalse(rs.get(1).builtIn());
+	}
+
+	@Test
+	void elprintApp_saveWritesOneApp_rolesEntry_neverOneEntryPerRole() {
+		AppAdmin.Actor a = elprintOwner();
+		aa.save(a, "3011", "carol", List.of("quality", "freight"), false);
+		assertEquals(List.of("app_roles"), dir.names("carol", "3011"));
+		assertEquals("quality,freight", dir.value("carol", "3011", "app_roles"));
+		aa.save(a, "3011", "bob", List.of("user"), false);
+		assertEquals("user", dir.value("bob", "3011", "app_roles"));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.save(a, "3011", "bob", List.of("ceo"), false));
+		aa.save(a, "3011", "bob", List.of(), false);
+		assertEquals(List.of(), dir.names("bob", "3011"));
+	}
+
+	@Test
+	void elprintApp_renameAndRemoveRewriteTheValues_removingTheLastLeavesUser() {
+		AppAdmin.Actor a = elprintOwner();
+		dir.role("bob", "3011", "app_roles", "quality");
+		assertEquals(2, aa.renameRole(a, "3011", "quality", "qa"));
+		assertEquals(List.of("app_roles", "qa", "freight"), dir.apps.get("3011").roleNames());
+		assertEquals("user,qa", dir.value("carol", "3011", "app_roles"));
+		assertEquals("qa", dir.value("bob", "3011", "app_roles"));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.removeRole(a, "3011", "qa", false));
+		assertEquals(2, aa.removeRole(a, "3011", "qa", true));
+		assertEquals("user", dir.value("carol", "3011", "app_roles"));
+		assertEquals("user", dir.value("bob", "3011", "app_roles"));
+		assertEquals(List.of("app_roles", "freight"), dir.apps.get("3011").roleNames());
+		aa.addRole(a, "3011", "planner");
+		assertEquals(List.of("app_roles", "freight", "planner"), dir.apps.get("3011").roleNames());
+	}
+
+	@Test
+	void elprintApp_builtInNamesCannotBeAddedRenamedOrRemoved() {
+		AppAdmin.Actor a = elprintOwner();
+		assertThrows(AppAdmin.Invalid.class, () -> aa.renameRole(a, "3011", "user", "member"));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.removeRole(a, "3011", "user", true));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.addRole(a, "3011", "user"));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.addRole(a, "3011", "app_roles"));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.renameRole(a, "3011", "app_roles", "x"));
+	}
+
+	@Test
+	void addNew_createsAPasswordlessUserWithTheRoles_andRefusesAnExistingEmail() {
+		AppAdmin.Actor a = elprintOwner();
+		String uid = aa.addNew(a, "3011", "New.Person@Example.com", "New", "Person", List.of("user", "freight"), false);
+		assertEquals("new.person@example.com", dir.users.get(uid).username());
+		assertEquals("user,freight", dir.value(uid, "3011", "app_roles"));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.addNew(a, "3011", "carol@x.no", "Car", "Ol", List.of("user"), false));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.addNew(a, "3011", "not-an-email", "Ab", "Cd", List.of("user"), false));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.addNew(a, "3011", "x@y.no", "Ab", "Cd", List.of(), false));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.addNew(a, "3011", "z@y.no", "Ab", "Cd", List.of("ceo"), false));
+		assertThrows(AppAdmin.Denied.class, () -> aa.addNew(owner(), "3011", "w@y.no", "Ab", "Cd", List.of("user"), false));
+	}
+
+	@Test
+	void whoCanSignIn_isTheAppsOwnSetting() {
+		AppAdmin.Actor a = elprintOwner();
+		assertFalse(aa.invitedOnly(a, "3011"));
+		aa.setInvitedOnly(a, "3011", true);
+		assertTrue(aa.invitedOnly(a, "3011"));
+		int w = dir.writes;
+		aa.setInvitedOnly(a, "3011", true);
+		assertEquals(w, dir.writes, "no write when nothing changes");
+		assertThrows(AppAdmin.Denied.class, () -> aa.setInvitedOnly(owner(), "3011", false));
+	}
+
+	@Test
+	void accessTagRoundTripKeepsTheOtherTags() {
+		var tags = net.whydah.sso.application.mappers.ApplicationTagMapper.getTagList("Elprint, ACCESS_INVITED");
+		List<net.whydah.sso.application.types.Tag> kept = new ArrayList<>();
+		for (var t : tags) if (!"ACCESS".equalsIgnoreCase(t.getName())) kept.add(t);
+		String without = net.whydah.sso.application.mappers.ApplicationTagMapper.toApplicationTagString(kept);
+		System.out.println("tags without access: [" + without + "]");
+		kept.add(new net.whydah.sso.application.types.Tag("ACCESS", "INVITED"));
+		String with = net.whydah.sso.application.mappers.ApplicationTagMapper.toApplicationTagString(kept);
+		System.out.println("tags with access: [" + with + "]");
+		assertTrue(without.contains("Elprint") && !without.contains("ACCESS"));
+		assertTrue(with.contains("Elprint") && with.contains("ACCESS_INVITED"));
 	}
 }

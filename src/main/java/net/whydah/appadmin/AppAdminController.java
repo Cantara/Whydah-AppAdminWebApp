@@ -31,6 +31,9 @@ import java.util.List;
  *  POST /api/role-add      add a role to the app
  *  POST /api/role-rename   rename a role, for the app and everyone who has it
  *  POST /api/role-remove   take a role out of the app (and, when asked, from the people who have it)
+ *  POST /api/add-new       create someone with no account yet and give them roles (appadmin.add-new-people)
+ *  POST /api/access        who can sign in: invitedOnly true/false (appadmin.access-setting)
+ *  POST /api/access-set    change it
  * Every API call needs the session and its CSRF token. Authority is re-read from UAS on every call.
  */
 @Controller
@@ -41,11 +44,14 @@ public class AppAdminController {
 
 	private final AppAdmin admin;
 	private final WhydahClient whydah;
+	private final boolean addNew, access;
 
 	public AppAdminController(UasDirectory dir, WhydahClient whydah, AppAdminConfig cfg) {
 		String[] sup = cfg.superadmin();
 		this.admin = new AppAdmin(dir, sup[0], sup[1], cfg.excludedApps());
 		this.whydah = whydah;
+		this.addNew = cfg.addNewPeople();
+		this.access = cfg.accessSetting();
 	}
 
 	@GetMapping("/")
@@ -62,7 +68,8 @@ public class AppAdminController {
 			for (AppAdmin.App x : admin.appsFor(actor)) {
 				ObjectNode o = apps.addObject().put("id", x.id()).put("name", x.name()).put("url", x.url());
 				ArrayNode rs = o.putArray("roles");
-				x.roleNames().forEach(rs::add);
+				AppAdmin.listed(x).forEach(rs::add);
+				o.put("packed", AppAdmin.packed(x));
 			}
 			model.addAttribute("appsJson", apps.toString());
 			model.addAttribute("superadmin", actor.superadmin());
@@ -73,6 +80,8 @@ public class AppAdminController {
 			model.addAttribute("superadmin", false);
 			model.addAttribute("loadError", true);
 		}
+		model.addAttribute("addNew", addNew);
+		model.addAttribute("accessSetting", access);
 		model.addAttribute("realname", String.valueOf(s.getAttribute(SignInController.S_NAME)));
 		model.addAttribute("myUid", String.valueOf(s.getAttribute(SignInController.S_UID)));
 		model.addAttribute("csrf", String.valueOf(s.getAttribute(SignInController.S_CSRF)));
@@ -191,7 +200,7 @@ public class AppAdminController {
 		return api(req, res, a -> {
 			ObjectNode o = JSON.createObjectNode();
 			ArrayNode rs = o.putArray("roles");
-			for (AppAdmin.RoleDef d : admin.roles(a, req.getParameter("app"))) rs.addObject().put("name", d.name()).put("holders", d.holders());
+			for (AppAdmin.RoleDef d : admin.roles(a, req.getParameter("app"))) rs.addObject().put("name", d.name()).put("holders", d.holders()).put("builtIn", d.builtIn());
 			return o;
 		});
 	}
@@ -214,6 +223,35 @@ public class AppAdminController {
 	public String roleRemove(HttpServletRequest req, HttpServletResponse res) {
 		return api(req, res, a -> JSON.createObjectNode().put("updated",
 				admin.removeRole(a, req.getParameter("app"), req.getParameter("name"), "true".equals(req.getParameter("alsoFromPeople")))));
+	}
+
+	@PostMapping(value = "/api/add-new", produces = JSON_TYPE)
+	@ResponseBody
+	public String addNew(HttpServletRequest req, HttpServletResponse res) {
+		return api(req, res, a -> {
+			if (!addNew) throw new AppAdmin.Denied("Adding new people is not switched on here.");
+			return JSON.createObjectNode().put("uid", admin.addNew(a, req.getParameter("app"), req.getParameter("email"),
+					req.getParameter("firstName"), req.getParameter("lastName"), list(req.getParameter("roles")), "true".equals(req.getParameter("admin"))));
+		});
+	}
+
+	@PostMapping(value = "/api/access", produces = JSON_TYPE)
+	@ResponseBody
+	public String access(HttpServletRequest req, HttpServletResponse res) {
+		return api(req, res, a -> {
+			if (!access) throw new AppAdmin.Denied("The sign-in setting is not switched on here.");
+			return JSON.createObjectNode().put("invitedOnly", admin.invitedOnly(a, req.getParameter("app")));
+		});
+	}
+
+	@PostMapping(value = "/api/access-set", produces = JSON_TYPE)
+	@ResponseBody
+	public String accessSet(HttpServletRequest req, HttpServletResponse res) {
+		return api(req, res, a -> {
+			if (!access) throw new AppAdmin.Denied("The sign-in setting is not switched on here.");
+			admin.setInvitedOnly(a, req.getParameter("app"), "true".equals(req.getParameter("invitedOnly")));
+			return JSON.createObjectNode().put("invitedOnly", admin.invitedOnly(a, req.getParameter("app")));
+		});
 	}
 
 	private static List<String> list(String json) {
