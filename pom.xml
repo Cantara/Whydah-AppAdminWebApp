@@ -16,6 +16,26 @@
     <url>https://github.com/Cantara/Whydah-AppAdminWebApp</url>
     <licenses><license><name>Apache License, Version 2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
 
+    <scm>
+        <developerConnection>scm:git:ssh://git@github.com/Cantara/Whydah-AppAdminWebApp.git</developerConnection>
+        <connection>scm:git:https://github.com/Cantara/Whydah-AppAdminWebApp.git</connection>
+        <url>https://github.com/Cantara/Whydah-AppAdminWebApp</url>
+        <tag>HEAD</tag>
+    </scm>
+
+    <distributionManagement>
+        <repository>
+            <id>cantara</id>
+            <name>Cantara Release Repository</name>
+            <url>https://mvnrepo.cantara.no/content/repositories/releases/</url>
+        </repository>
+        <snapshotRepository>
+            <id>cantara</id>
+            <name>Cantara Snapshot Repository</name>
+            <url>https://mvnrepo.cantara.no/content/repositories/snapshots/</url>
+        </snapshotRepository>
+    </distributionManagement>
+
     <properties>
         <java.version>21</java.version>
         <whydah.admin.sdk.version>3.1.13</whydah.admin.sdk.version>
@@ -48,6 +68,14 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-release-plugin</artifactId>
+                <version>3.1.1</version>
+                <configuration>
+                    <tagNameFormat>Whydah-AppAdminWebApp-@{project.version}</tagNameFormat>
+                </configuration>
             </plugin>
         </plugins>
     </build>
