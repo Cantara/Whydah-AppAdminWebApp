@@ -1,16 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
         <version>4.0.1</version>
-        <relativePath/>
+        <relativePath />
     </parent>
     <groupId>net.whydah.service</groupId>
     <artifactId>Whydah-AppAdminWebApp</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
     <name>Whydah-AppAdminWebApp</name>
     <description>Whydah app owners manage their own apps: people, roles and (planned) the post-quantum ID token switch</description>
     <url>https://github.com/Cantara/Whydah-AppAdminWebApp</url>
@@ -20,7 +19,7 @@
         <developerConnection>scm:git:ssh://git@github.com/Cantara/Whydah-AppAdminWebApp.git</developerConnection>
         <connection>scm:git:https://github.com/Cantara/Whydah-AppAdminWebApp.git</connection>
         <url>https://github.com/Cantara/Whydah-AppAdminWebApp</url>
-        <tag>HEAD</tag>
+        <tag>Whydah-AppAdminWebApp-0.1.0</tag>
     </scm>
 
     <distributionManagement>
