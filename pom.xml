@@ -9,7 +9,7 @@
     </parent>
     <groupId>net.whydah.service</groupId>
     <artifactId>Whydah-AppAdminWebApp</artifactId>
-    <version>0.1.1-SNAPSHOT</version>
+    <version>0.2.0-SNAPSHOT</version>
     <name>Whydah-AppAdminWebApp</name>
     <description>Whydah app owners manage their own apps: people, roles and (planned) the post-quantum ID token switch</description>
     <url>https://github.com/Cantara/Whydah-AppAdminWebApp</url>
