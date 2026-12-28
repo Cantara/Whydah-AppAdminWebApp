@@ -370,4 +370,15 @@ class AppAdminTest {
 		assertTrue(without.contains("Elprint") && !without.contains("ACCESS"));
 		assertTrue(with.contains("Elprint") && with.contains("ACCESS_INVITED"));
 	}
+
+	@Test
+	void theServiceAccountGetsNothingThroughTheUi() {
+		AppAdmin a = new AppAdmin(dir, "2219", "WhydahUserAdmin", Set.of("2219"), "appadmin-service");
+		// same uid and roles as the superadmin; only the username marks it as the app's own account
+		AppAdmin.Actor svc = a.actor("root", "AppAdmin-Service");
+		assertFalse(svc.superadmin());
+		assertTrue(svc.adminOf().isEmpty());
+		assertTrue(a.appsFor(svc).isEmpty());
+		assertTrue(a.actor("root", "useradmin").superadmin());
+	}
 }

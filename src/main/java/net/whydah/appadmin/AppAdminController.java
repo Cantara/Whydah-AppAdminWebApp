@@ -48,7 +48,7 @@ public class AppAdminController {
 
 	public AppAdminController(UasDirectory dir, WhydahClient whydah, AppAdminConfig cfg) {
 		String[] sup = cfg.superadmin();
-		this.admin = new AppAdmin(dir, sup[0], sup[1], cfg.excludedApps());
+		this.admin = new AppAdmin(dir, sup[0], sup[1], cfg.excludedApps(), cfg.serviceUsername());
 		this.whydah = whydah;
 		this.addNew = cfg.addNewPeople();
 		this.access = cfg.accessSetting();

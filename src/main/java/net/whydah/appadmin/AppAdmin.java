@@ -95,7 +95,16 @@ public final class AppAdmin {
 	private final String superRole;
 	private final Set<String> excluded;
 
+	private final String serviceUser;
+
 	public AppAdmin(Directory dir, String superAppId, String superRole, Set<String> excludedAppIds) {
+		this(dir, superAppId, superRole, excludedAppIds, null);
+	}
+
+	/** serviceUser: this app's own UAS account. It holds the superadmin role so the app can work, so it
+	 *  must never act through the UI: signed in, it gets no apps and every action is refused. */
+	public AppAdmin(Directory dir, String superAppId, String superRole, Set<String> excludedAppIds, String serviceUser) {
+		this.serviceUser = serviceUser;
 		this.dir = dir;
 		this.superAppId = superAppId;
 		this.superRole = superRole;
@@ -104,6 +113,9 @@ public final class AppAdmin {
 
 	/** Who is acting, from their roles as UAS has them now (not from a possibly older token). */
 	public Actor actor(String uid, String username) {
+		if (serviceUser != null && !serviceUser.isBlank() && serviceUser.equalsIgnoreCase(username)) {
+			return new Actor(uid, username, false, Set.of());
+		}
 		boolean sup = false;
 		Set<String> of = new LinkedHashSet<>();
 		for (Role r : dir.roles(uid)) {
