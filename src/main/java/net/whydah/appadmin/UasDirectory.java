@@ -246,6 +246,95 @@ public class UasDirectory implements AppAdmin.Directory {
 		}
 	}
 
+	// ---------- the app's details ----------
+
+	@Override
+	public AppAdmin.Details details(String appId) {
+		try {
+			ObjectNode a = application(appId);
+			JsonNode sec = a.path("security");
+			List<AppAdmin.TagRow> tags = new ArrayList<>();
+			for (Tag t : ApplicationTagMapper.getTagList(text(a, "tags"))) {
+				String n = Tag.DEFAULTNAME.equalsIgnoreCase(t.getName()) ? "" : t.getName();
+				tags.add(new AppAdmin.TagRow(n, t.getValue(), AppAdmin.lockedBy(n, t.getValue())));
+			}
+			List<String> orgs = new ArrayList<>();
+			for (JsonNode o : a.path("organizationNames")) { String n = o.path("name").asText(""); if (!n.isBlank() && !orgs.contains(n)) orgs.add(n); }
+			// OAuth2Service sends people back to an ACL path marked OAUTH2_REDIRECT, or else to the app's address
+			List<String> redirects = new ArrayList<>();
+			for (JsonNode acl : a.path("acl")) {
+				boolean oauth = false;
+				for (JsonNode r : acl.path("accessRights")) if ("OAUTH2_REDIRECT".equals(r.asText())) oauth = true;
+				String path = acl.path("applicationACLPath").asText("");
+				if (oauth && !path.isBlank() && !redirects.contains(path)) redirects.add(path);
+			}
+			if (redirects.isEmpty() && !text(a, "applicationUrl").isBlank()) redirects.add(text(a, "applicationUrl"));
+			return new AppAdmin.Details(appId, text(a, "name"), text(a, "description"), text(a, "company"), text(a, "applicationUrl"),
+					text(a, "logoUrl"), tags, text(a, "defaultRoleName"), sec.path("maxSessionTimeoutSeconds").asLong(0),
+					sec.path("minSecurityLevel").asText(""), sec.path("minimumDEFCONLevel").asText(""),
+					sec.path("whydahAdmin").asBoolean(false), sec.path("whydahUASAccess").asBoolean(false),
+					sec.path("userTokenFilter").asBoolean(false), orgs, text(a, "defaultOrganizationName"), redirects);
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("Could not read application " + appId, e);
+		}
+	}
+
+	private static String text(JsonNode a, String field) {
+		JsonNode n = a.path(field);
+		return n.isNull() || n.isMissingNode() ? "" : n.asText("");
+	}
+
+	@Override
+	public String secret(String appId) {
+		try {
+			String s = application(appId).path("security").path("secret").asText("");
+			if (s.isEmpty()) throw new IllegalStateException("UAS returned application " + appId + " without a secret");
+			return s;
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("Could not read application " + appId, e);
+		}
+	}
+
+	@Override
+	public void update(String appId, AppAdmin.Change c) {
+		try {
+			ObjectNode a = application(appId);
+			if (c.name() != null) a.put("name", c.name());
+			if (c.description() != null) a.put("description", c.description());
+			if (c.company() != null) a.put("company", c.company());
+			if (c.url() != null) a.put("applicationUrl", c.url());
+			if (c.logoUrl() != null) { if (c.logoUrl().isEmpty()) a.putNull("logoUrl"); else a.put("logoUrl", c.logoUrl()); }
+			if (c.defaultRoleName() != null) a.put("defaultRoleName", c.defaultRoleName());
+			if (c.sessionSeconds() != null) {
+				JsonNode sec = a.path("security");
+				if (!(sec instanceof ObjectNode so)) throw new IllegalStateException("UAS returned application " + appId + " without its security settings");
+				so.put("maxSessionTimeoutSeconds", String.valueOf(c.sessionSeconds()));
+			}
+			if (c.tags() != null) {
+				List<Tag> list = new ArrayList<>();
+				for (AppAdmin.TagRow r : c.tags()) {
+					if (AppAdmin.lockedBy(r.name(), r.value()) != null) continue;
+					list.add(r.name().isEmpty() ? new Tag(Tag.DEFAULTNAME, r.value()) : new Tag(r.name(), r.value()));
+				}
+				// locked tags come from UAS's copy as it is now, never from the change (after the editable ones, as the page shows them)
+				for (Tag t : ApplicationTagMapper.getTagList(text(a, "tags"))) {
+					String n = Tag.DEFAULTNAME.equalsIgnoreCase(t.getName()) ? "" : t.getName();
+					if (AppAdmin.lockedBy(n, t.getValue()) != null) list.add(t);
+				}
+				a.put("tags", ApplicationTagMapper.toApplicationTagString(list));
+			}
+			write(appId, a);
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("Could not update application " + appId, e);
+		}
+	}
+
 	private static String json(String uid, AppAdmin.Role r) {
 		UserApplicationRoleEntry e = new UserApplicationRoleEntry();
 		if (r.id() != null) e.setId(r.id());

@@ -34,6 +34,11 @@ import java.util.List;
  *  POST /api/add-new       create someone with no account yet and give them roles (appadmin.add-new-people)
  *  POST /api/access        who can sign in: invitedOnly true/false (appadmin.access-setting)
  *  POST /api/access-set    change it
+ *  POST /api/details       the app's details, its OAuth2 client ID and OAuth2Service's addresses (never the secret)
+ *  POST /api/secret        the app's secret, for its admins; every read is an AUDIT line
+ *  POST /api/save-about    name, description, company, app and logo addresses
+ *  POST /api/save-tags     the editable tags (JSON [{name,value}]); locked tags always stay as they are
+ *  POST /api/save-signin   session length and the role new people get
  * Every API call needs the session and its CSRF token. Authority is re-read from UAS on every call.
  */
 @Controller
@@ -45,8 +50,12 @@ public class AppAdminController {
 	private final AppAdmin admin;
 	private final WhydahClient whydah;
 	private final boolean addNew, access;
+	private final OAuth2Info oauth2;
+	private final AppAdminConfig cfg;
 
-	public AppAdminController(UasDirectory dir, WhydahClient whydah, AppAdminConfig cfg) {
+	public AppAdminController(UasDirectory dir, WhydahClient whydah, AppAdminConfig cfg, OAuth2Info oauth2) {
+		this.oauth2 = oauth2;
+		this.cfg = cfg;
 		String[] sup = cfg.superadmin();
 		this.admin = new AppAdmin(dir, sup[0], sup[1], cfg.excludedApps(), cfg.serviceUsername());
 		this.whydah = whydah;
@@ -251,6 +260,86 @@ public class AppAdminController {
 			if (!access) throw new AppAdmin.Denied("The sign-in setting is not switched on here.");
 			admin.setInvitedOnly(a, req.getParameter("app"), "true".equals(req.getParameter("invitedOnly")));
 			return JSON.createObjectNode().put("invitedOnly", admin.invitedOnly(a, req.getParameter("app")));
+		});
+	}
+
+	@PostMapping(value = "/api/details", produces = JSON_TYPE)
+	@ResponseBody
+	public String details(HttpServletRequest req, HttpServletResponse res) {
+		return api(req, res, a -> {
+			AppAdmin.Details d = admin.details(a, req.getParameter("app"));
+			ObjectNode o = JSON.createObjectNode();
+			ObjectNode x = o.putObject("details");
+			x.put("id", d.id()).put("name", d.name()).put("description", d.description()).put("company", d.company())
+					.put("url", d.url()).put("logoUrl", d.logoUrl()).put("defaultRoleName", d.defaultRoleName())
+					.put("sessionSeconds", d.sessionSeconds()).put("minSecurityLevel", d.minSecurityLevel()).put("defcon", d.defcon())
+					.put("whydahAdmin", d.whydahAdmin()).put("uasAccess", d.uasAccess()).put("userTokenFilter", d.userTokenFilter())
+					.put("defaultOrg", d.defaultOrg());
+			ArrayNode ts = x.putArray("tags");
+			for (AppAdmin.TagRow t : d.tags()) {
+				ObjectNode tn = ts.addObject().put("name", t.name()).put("value", t.value());
+				if (t.lockedBy() != null) tn.put("lockedBy", t.lockedBy());
+			}
+			d.orgs().forEach(x.putArray("orgs")::add);
+			d.redirectUrls().forEach(x.putArray("redirectUrls")::add);
+			ArrayNode rc = x.putArray("roleChoices");
+			for (AppAdmin.App app : admin.appsFor(a)) if (app.id().equals(d.id())) app.roleNames().forEach(rc::add);
+			AppAdmin.SESSION_CHOICES.forEach(x.putArray("sessionChoices")::add);
+			OAuth2Info.Client c = oauth2.client(d.id());
+			ObjectNode oa = o.putObject("oauth2");
+			oa.put("clientId", c == null ? "" : c.clientId()).put("redirectUrl", c == null ? "" : c.redirectUrl());
+			oauth2.endpoints().forEach(oa::put);
+			o.putObject("sts").put("sts", cfg.stsPublicUrl()).put("uas", cfg.uasPublicUrl()).put("sso", cfg.ssoUrl())
+					.put("login", cfg.ssoUrl() + "login").put("logout", cfg.ssoUrl() + "logout");
+			return o;
+		});
+	}
+
+	@PostMapping(value = "/api/secret", produces = JSON_TYPE)
+	@ResponseBody
+	public String secret(HttpServletRequest req, HttpServletResponse res) {
+		return api(req, res, a -> JSON.createObjectNode().put("secret", admin.secret(a, req.getParameter("app"))));
+	}
+
+	@PostMapping(value = "/api/save-about", produces = JSON_TYPE)
+	@ResponseBody
+	public String saveAbout(HttpServletRequest req, HttpServletResponse res) {
+		return api(req, res, a -> {
+			List<String> changed = admin.saveAbout(a, req.getParameter("app"), req.getParameter("name"), req.getParameter("description"),
+					req.getParameter("company"), req.getParameter("url"), req.getParameter("logoUrl"));
+			ObjectNode o = JSON.createObjectNode();
+			changed.forEach(o.putArray("changed")::add);
+			return o;
+		});
+	}
+
+	@PostMapping(value = "/api/save-tags", produces = JSON_TYPE)
+	@ResponseBody
+	public String saveTags(HttpServletRequest req, HttpServletResponse res) {
+		return api(req, res, a -> {
+			List<AppAdmin.TagRow> rows = new java.util.ArrayList<>();
+			try {
+				for (com.fasterxml.jackson.databind.JsonNode t : JSON.readTree(req.getParameter("tags") == null ? "[]" : req.getParameter("tags"))) {
+					rows.add(new AppAdmin.TagRow(t.path("name").asText(""), t.path("value").asText(""), null));
+				}
+			} catch (Exception e) {
+				throw new AppAdmin.Invalid("Unreadable tags.");
+			}
+			admin.saveTags(a, req.getParameter("app"), rows);
+			return null;
+		});
+	}
+
+	@PostMapping(value = "/api/save-signin", produces = JSON_TYPE)
+	@ResponseBody
+	public String saveSignIn(HttpServletRequest req, HttpServletResponse res) {
+		return api(req, res, a -> {
+			long secs;
+			try { secs = Long.parseLong(req.getParameter("sessionSeconds")); } catch (Exception e) { throw new AppAdmin.Invalid("Choose one of the session lengths offered."); }
+			List<String> changed = admin.saveSignIn(a, req.getParameter("app"), secs, req.getParameter("defaultRoleName"));
+			ObjectNode o = JSON.createObjectNode();
+			changed.forEach(o.putArray("changed")::add);
+			return o;
 		});
 	}
 
