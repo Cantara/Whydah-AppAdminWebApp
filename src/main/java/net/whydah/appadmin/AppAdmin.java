@@ -57,6 +57,16 @@ public final class AppAdmin {
 	public record Found(User user, boolean member) {}
 	/** builtIn: cannot be renamed or removed ({@value #USER_VALUE} in an Elprint-style app). */
 	public record RoleDef(String name, int holders, boolean builtIn) {}
+	/** One app tag. name is "" for a plain tag. lockedBy says who sets a tag that cannot be changed here (null: editable). */
+	public record TagRow(String name, String value, String lockedBy) {}
+	/** What the App details tab shows. Never the secret: that is read on its own, on request, and logged. */
+	public record Details(String id, String name, String description, String company, String url, String logoUrl,
+			List<TagRow> tags, String defaultRoleName, long sessionSeconds, String minSecurityLevel, String defcon,
+			boolean whydahAdmin, boolean uasAccess, boolean userTokenFilter, List<String> orgs, String defaultOrg,
+			List<String> redirectUrls) {}
+	/** A change to an app's details: null fields stay as they are. tags, when given, are the editable tags only. */
+	public record Change(String name, String description, String company, String url, String logoUrl,
+			List<TagRow> tags, Long sessionSeconds, String defaultRoleName) {}
 
 	/** What UAS gives us. Implemented by {@link UasDirectory}; faked in tests. */
 	public interface Directory {
@@ -78,6 +88,16 @@ public final class AppAdmin {
 		/** True when the app has the tag ACCESS_INVITED (only invited people may sign in). */
 		boolean invitedOnly(String appId);
 		void setInvitedOnly(String appId, boolean invitedOnly);
+		/** The app's details as UAS has them now (no secret). */
+		Details details(String appId);
+		/** The app's secret. Throws rather than return a masked one. */
+		String secret(String appId);
+		/**
+		 * Read-modify-write of the app: only the non-null fields of the change are written; the secret and
+		 * everything else go back as UAS gave them. Tags that are locked (see {@link AppAdmin#lockedBy}) are
+		 * kept from UAS's current copy, whatever the change says.
+		 */
+		void update(String appId, Change change);
 	}
 
 	/** Not allowed for this actor (HTTP 403). */
@@ -460,6 +480,142 @@ public final class AppAdmin {
 		}
 		return changed;
 	}
+
+	// ---------- the app's details ----------
+
+	/** Session lengths offered, in seconds: 1 hour, 8 hours, 24 hours, 7 days, 14 days. */
+	public static final List<Long> SESSION_CHOICES = List.of(3600L, 28800L, 86400L, 604800L, 1209600L);
+	public static final int MAX_TAGS = 30;
+	private static final Pattern TAG_NAME = Pattern.compile("[A-Za-z0-9.-]{1,40}");
+	private static final Pattern TAG_VALUE = Pattern.compile("[^<>\"'`\\\\]{1,80}");
+	private static final Pattern WEB_URL = Pattern.compile("https?://[^\\s<>\"']{1,1000}", Pattern.CASE_INSENSITIVE);
+
+	/**
+	 * Who sets a tag that app admins cannot change here, or null when they can. HIDDEN takes the app off its
+	 * admins' lists and JURISDICTION is a legal setting (both Whydah administrators'); ACCESS belongs to the
+	 * "Who can sign in" setting; PQC* will belong to the post-quantum switch, which only turns on after a proof.
+	 */
+	public static String lockedBy(String name, String value) {
+		String n = name == null || name.isBlank() || "UNNAMED".equalsIgnoreCase(name) ? "" : name.trim().toUpperCase(Locale.ROOT);
+		if (n.isEmpty()) return "HIDDEN".equalsIgnoreCase(value == null ? "" : value.trim()) ? "Whydah admins" : null;
+		if (n.equals("JURISDICTION")) return "Whydah admins";
+		if (n.equals("ACCESS")) return "Who can sign in (People tab)";
+		if (n.startsWith("PQC")) return "the post-quantum switch";
+		return null;
+	}
+
+	public Details details(Actor a, String appId) {
+		return dir.details(app(a, appId).id());
+	}
+
+	/** The app's secret, for its own admins. Every read is an AUDIT line. */
+	public String secret(Actor a, String appId) {
+		App app = app(a, appId);
+		String s = dir.secret(app.id());
+		audit.info("actor={} app={}({}) action=secret-view", a.username(), app.name(), app.id());
+		return s;
+	}
+
+	/** Name, description, company, app address and logo address. Returns the names of the fields that changed. */
+	public List<String> saveAbout(Actor a, String appId, String name, String description, String company, String url, String logoUrl) {
+		App app = app(a, appId);
+		Details d = dir.details(app.id());
+		String n = trim(name), desc = trim(description), comp = trim(company), u = trim(url), logo = trim(logoUrl);
+		List<String> changed = new ArrayList<>();
+		if (!n.equals(nz(d.name()))) {
+			if (n.isEmpty() || n.length() > 50 || !net.whydah.sso.ddd.model.application.ApplicationName.isValid(n)) {
+				throw new Invalid("The name must be 1 to 50 characters: letters, digits, spaces and - _ . +");
+			}
+			for (App x : dir.apps()) {
+				if (!x.id().equals(app.id()) && x.name().equalsIgnoreCase(n)) throw new Invalid("Another app is already called " + x.name() + ".");
+			}
+			changed.add("name");
+		}
+		if (!desc.equals(nz(d.description()))) {
+			if (desc.length() > 1000 || (!desc.isEmpty() && !net.whydah.sso.ddd.model.application.Description.isValid(desc))) {
+				throw new Invalid("The description can be up to 1000 characters: letters, digits, spaces and - _ + ' , . / ( )");
+			}
+			changed.add("description");
+		}
+		if (!comp.equals(nz(d.company()))) {
+			if (comp.length() > 120 || (!comp.isEmpty() && !net.whydah.sso.ddd.model.application.CompanyName.isValid(comp))) {
+				throw new Invalid("The company can be up to 120 characters: letters, digits, spaces and _");
+			}
+			changed.add("company");
+		}
+		if (!u.equals(nz(d.url()))) {
+			if (!u.isEmpty() && !WEB_URL.matcher(u).matches()) throw new Invalid("The app address must start with https:// (or http://).");
+			changed.add("url");
+		}
+		if (!logo.equals(nz(d.logoUrl()))) {
+			if (!logo.isEmpty() && !WEB_URL.matcher(logo).matches()) throw new Invalid("The logo address must start with https:// (or http://).");
+			changed.add("logoUrl");
+		}
+		if (changed.isEmpty()) return changed;
+		dir.update(app.id(), new Change(changed.contains("name") ? n : null, changed.contains("description") ? desc : null,
+				changed.contains("company") ? comp : null, changed.contains("url") ? u : null, changed.contains("logoUrl") ? logo : null,
+				null, null, null));
+		audit.info("actor={} app={}({}) action=details {}{}", a.username(), app.name(), app.id(), String.join(",", changed),
+				changed.contains("name") ? " newName=" + n : "");
+		return changed;
+	}
+
+	/** Replaces the app's editable tags with these rows; locked tags stay as they are. Returns the editable tags saved. */
+	public List<TagRow> saveTags(Actor a, String appId, List<TagRow> rows) {
+		App app = app(a, appId);
+		List<TagRow> want = new ArrayList<>();
+		for (TagRow r : rows == null ? List.<TagRow>of() : rows) {
+			String n = trim(r.name()), v = trim(r.value());
+			if (n.isEmpty() && v.isEmpty()) continue;
+			if (v.isEmpty()) throw new Invalid("Give the tag " + n + " a value.");
+			if (!n.isEmpty() && (!TAG_NAME.matcher(n).matches() || "UNNAMED".equalsIgnoreCase(n))) {
+				throw new Invalid("A tag name is one word: letters, digits, . or -, up to 40 characters.");
+			}
+			if (!TAG_VALUE.matcher(v).matches()) throw new Invalid("A tag value is up to 80 characters, without < > \" ' ` or \\.");
+			String by = lockedBy(n, v);
+			if (by != null) throw new Invalid("The tag " + (n.isEmpty() ? v : n) + " is set by " + by + ", not here.");
+			TagRow t = new TagRow(n, v, null);
+			if (want.stream().noneMatch(x -> x.name().equalsIgnoreCase(n) && x.value().equals(v))) want.add(t);
+		}
+		if (want.size() > MAX_TAGS) throw new Invalid("At most " + MAX_TAGS + " tags.");
+		List<TagRow> before = new ArrayList<>();
+		for (TagRow t : dir.details(app.id()).tags()) if (t.lockedBy() == null) before.add(new TagRow(t.name(), t.value(), null));
+		if (before.equals(want)) return want;
+		dir.update(app.id(), new Change(null, null, null, null, null, want, null, null));
+		audit.info("actor={} app={}({}) action=tags before=[{}] after=[{}]", a.username(), app.name(), app.id(), tagText(before), tagText(want));
+		return want;
+	}
+
+	/** How long a sign-in lasts, and the role new people get. Returns the names of the fields that changed. */
+	public List<String> saveSignIn(Actor a, String appId, long sessionSeconds, String defaultRoleName) {
+		App app = app(a, appId);
+		Details d = dir.details(app.id());
+		String role = trim(defaultRoleName);
+		List<String> changed = new ArrayList<>();
+		if (sessionSeconds != d.sessionSeconds()) {
+			if (!SESSION_CHOICES.contains(sessionSeconds)) throw new Invalid("Choose one of the session lengths offered.");
+			changed.add("sessionSeconds");
+		}
+		if (!role.equals(nz(d.defaultRoleName()))) {
+			if (role.isEmpty() || app.roleNames().stream().noneMatch(role::equals)) throw new Invalid("Choose one of the app's roles.");
+			changed.add("defaultRoleName");
+		}
+		if (changed.isEmpty()) return changed;
+		dir.update(app.id(), new Change(null, null, null, null, null, null,
+				changed.contains("sessionSeconds") ? sessionSeconds : null, changed.contains("defaultRoleName") ? role : null));
+		audit.info("actor={} app={}({}) action=sign-in-settings {}{}{}", a.username(), app.name(), app.id(), String.join(",", changed),
+				changed.contains("sessionSeconds") ? " sessionSeconds=" + sessionSeconds : "", changed.contains("defaultRoleName") ? " defaultRole=" + role : "");
+		return changed;
+	}
+
+	private static String tagText(List<TagRow> ts) {
+		List<String> out = new ArrayList<>();
+		for (TagRow t : ts) out.add(t.name().isEmpty() ? t.value() : t.name() + "=" + t.value());
+		return String.join(" ", out);
+	}
+
+	private static String trim(String s) { return s == null ? "" : s.trim(); }
+	private static String nz(String s) { return s == null ? "" : s; }
 
 	// ---------- helpers ----------
 

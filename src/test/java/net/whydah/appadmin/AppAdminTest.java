@@ -65,6 +65,39 @@ class AppAdminTest {
 		}
 		public boolean invitedOnly(String appId) { return invited.contains(appId); }
 		public void setInvitedOnly(String appId, boolean on) { writes++; if (on) invited.add(appId); else invited.remove(appId); }
+		final Map<String, AppAdmin.Details> details = new LinkedHashMap<>();
+		final Map<String, String> secrets = new LinkedHashMap<>();
+		public AppAdmin.Details details(String appId) {
+			AppAdmin.App a = apps.get(appId);
+			return details.computeIfAbsent(appId, k -> new AppAdmin.Details(k, a.name(), "", "Cantara", a.url(), "", new ArrayList<>(), "", 86400,
+					"0", "DEFCON5", false, false, true, List.of("Whydah"), "Whydah", List.of(a.url())));
+		}
+		public String secret(String appId) { return secrets.getOrDefault(appId, "s3cret-" + appId); }
+		/** Like UasDirectory: locked tags always come from the current copy. */
+		public void update(String appId, AppAdmin.Change c) {
+			writes++;
+			AppAdmin.Details d = details(appId);
+			List<AppAdmin.TagRow> tags = d.tags();
+			if (c.tags() != null) {
+				tags = new ArrayList<>();
+				for (AppAdmin.TagRow t : c.tags()) if (AppAdmin.lockedBy(t.name(), t.value()) == null) tags.add(t);
+				for (AppAdmin.TagRow t : d.tags()) if (t.lockedBy() != null) tags.add(t);
+			}
+			AppAdmin.Details n = new AppAdmin.Details(appId, c.name() != null ? c.name() : d.name(), c.description() != null ? c.description() : d.description(),
+					c.company() != null ? c.company() : d.company(), c.url() != null ? c.url() : d.url(), c.logoUrl() != null ? c.logoUrl() : d.logoUrl(),
+					tags, c.defaultRoleName() != null ? c.defaultRoleName() : d.defaultRoleName(), c.sessionSeconds() != null ? c.sessionSeconds() : d.sessionSeconds(),
+					d.minSecurityLevel(), d.defcon(), d.whydahAdmin(), d.uasAccess(), d.userTokenFilter(), d.orgs(), d.defaultOrg(), d.redirectUrls());
+			details.put(appId, n);
+			if (c.name() != null) { AppAdmin.App a = apps.get(appId); apps.put(appId, new AppAdmin.App(a.id(), c.name(), a.url(), a.org(), a.roleNames())); }
+		}
+		void tags(String appId, String... nameValue) {
+			List<AppAdmin.TagRow> ts = new ArrayList<>();
+			for (int i = 0; i < nameValue.length; i += 2) ts.add(new AppAdmin.TagRow(nameValue[i], nameValue[i + 1], AppAdmin.lockedBy(nameValue[i], nameValue[i + 1])));
+			AppAdmin.Details d = details(appId);
+			details.put(appId, new AppAdmin.Details(appId, d.name(), d.description(), d.company(), d.url(), d.logoUrl(), ts, d.defaultRoleName(), d.sessionSeconds(),
+					d.minSecurityLevel(), d.defcon(), d.whydahAdmin(), d.uasAccess(), d.userTokenFilter(), d.orgs(), d.defaultOrg(), d.redirectUrls()));
+		}
+
 		String value(String uid, String app, String name) {
 			for (AppAdmin.Role r : roles.getOrDefault(uid, List.of())) if (r.appId().equals(app) && r.name().equals(name)) return r.value();
 			return null;
@@ -380,5 +413,67 @@ class AppAdminTest {
 		assertTrue(svc.adminOf().isEmpty());
 		assertTrue(a.appsFor(svc).isEmpty());
 		assertTrue(a.actor("root", "useradmin").superadmin());
+	}
+
+	// ---------- app details ----------
+
+	@Test
+	void detailsAndSecret_onlyForTheAppsAdmins() {
+		assertEquals("TestWebApp", aa.details(owner(), "9099").name());
+		assertEquals("s3cret-9099", aa.secret(owner(), "9099"));
+		assertThrows(AppAdmin.Denied.class, () -> aa.details(owner(), "2250"));
+		assertThrows(AppAdmin.Denied.class, () -> aa.secret(owner(), "2250"));
+		assertThrows(AppAdmin.Denied.class, () -> aa.secret(root(), "2211"));   // core app, even for the superadmin
+	}
+
+	@Test
+	void saveAbout_writesOnlyWhatChanged_andValidates() {
+		AppAdmin.Details d = aa.details(owner(), "9099");
+		assertEquals(List.of(), aa.saveAbout(owner(), "9099", d.name(), d.description(), d.company(), d.url(), d.logoUrl()));
+		assertEquals(0, dir.writes);
+		assertEquals(List.of("name", "description"), aa.saveAbout(owner(), "9099", "Test Web App", "Shows tokens", d.company(), d.url(), ""));
+		assertEquals("Test Web App", dir.details("9099").name());
+		assertEquals("Shows tokens", dir.details("9099").description());
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveAbout(owner(), "9099", "", "", "", "", ""));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveAbout(owner(), "9099", "<b>x</b>", "", "", "", ""));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveAbout(owner(), "9099", "pqc-showcase", "", "", "", ""));   // another app's name
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveAbout(owner(), "9099", "Test Web App", "", "", "javascript:alert(1)", ""));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveAbout(owner(), "9099", "Test Web App", "", "", "", "data:image/png;base64,AAAA"));
+	}
+
+	@Test
+	void lockedTags_cannotBeAddedOrRemovedHere() {
+		dir.tags("9099", "JURISDICTION", "NORWAY", "", "HIDDEN", "ACCESS", "INVITED", "DEMO", "x");
+		// HIDDEN would take the app off the lists, so it is never written from here; the fake leaves it in
+		aa.saveTags(owner(), "9099", List.of(new AppAdmin.TagRow("", "post-quantum", null)));
+		List<AppAdmin.TagRow> now = dir.details("9099").tags();
+		assertEquals(List.of("=post-quantum", "JURISDICTION=NORWAY", "=HIDDEN", "ACCESS=INVITED"),
+				now.stream().map(t -> t.name() + "=" + t.value()).toList());
+		for (String[] bad : new String[][]{{"JURISDICTION", "SWEDEN"}, {"", "hidden"}, {"Access", "INVITED"}, {"PQC", "on"}, {"pqc-mode", "hybrid"}}) {
+			assertThrows(AppAdmin.Invalid.class, () -> aa.saveTags(owner(), "9099", List.of(new AppAdmin.TagRow(bad[0], bad[1], null))), bad[0] + "_" + bad[1]);
+		}
+	}
+
+	@Test
+	void tags_areValidated_deduplicated_andUnchangedMeansNoWrite() {
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveTags(owner(), "9099", List.of(new AppAdmin.TagRow("two words", "v", null))));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveTags(owner(), "9099", List.of(new AppAdmin.TagRow("UNNAMED", "v", null))));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveTags(owner(), "9099", List.of(new AppAdmin.TagRow("n", "", null))));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveTags(owner(), "9099", List.of(new AppAdmin.TagRow("n", "<script>", null))));
+		List<AppAdmin.TagRow> two = List.of(new AppAdmin.TagRow("DEMO", "pqc", null), new AppAdmin.TagRow("DEMO", "pqc", null), new AppAdmin.TagRow("", "", null));
+		assertEquals(1, aa.saveTags(owner(), "9099", two).size());
+		int w = dir.writes;
+		aa.saveTags(owner(), "9099", two);
+		assertEquals(w, dir.writes);
+	}
+
+	@Test
+	void signIn_sessionFromTheOfferedChoices_defaultRoleFromTheAppsRoles() {
+		assertEquals(List.of("sessionSeconds", "defaultRoleName"), aa.saveSignIn(owner(), "9099", 28800, "editor"));
+		assertEquals(28800, dir.details("9099").sessionSeconds());
+		assertEquals("editor", dir.details("9099").defaultRoleName());
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveSignIn(owner(), "9099", 999_999_999L, "editor"));
+		assertThrows(AppAdmin.Invalid.class, () -> aa.saveSignIn(owner(), "9099", 28800, "WhydahUserAdmin"));
+		assertEquals(List.of(), aa.saveSignIn(owner(), "9099", 28800, "editor"));
 	}
 }

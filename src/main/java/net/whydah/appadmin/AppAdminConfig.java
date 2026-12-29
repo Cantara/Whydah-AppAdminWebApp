@@ -41,6 +41,11 @@ public class AppAdminConfig {
 	public String oauth2PublicUrl() { return get("appadmin.oauth2-public-url", baseUrl() + "/oauth2").replaceAll("/+$", ""); }
 	public String oauth2InternalUrl() { return get("appadmin.oauth2-internal-url", oauth2PublicUrl()).replaceAll("/+$", ""); }
 
+	/** Addresses shown to app owners for the token-service way (public; default: the ones this app uses). */
+	public String stsPublicUrl() { return slash(get("appadmin.sts-public-url", stsUrl())); }
+	public String uasPublicUrl() { return slash(get("appadmin.uas-public-url", uasUrl())); }
+	public String ssoUrl() { return slash(get("appadmin.sso-url", baseUrl() + "/sso/")); }
+
 	public String appId() { return get("appadmin.app.id"); }
 	public String appName() { return get("appadmin.app.name", "Whydah-AppAdminWebApp"); }
 	public String appSecret() { return get("appadmin.app.secret"); }
