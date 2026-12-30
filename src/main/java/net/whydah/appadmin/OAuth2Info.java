@@ -7,10 +7,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -19,8 +21,11 @@ import java.util.Map;
  * address OAuth2Service uses, and the service's own addresses.
  *
  * A client ID is computed by OAuth2Service from the app ID with its own key, so it cannot be worked out
- * here: it is read from OAuth2Service's /health list (public, no secrets), matched by applicationId.
- * That list only has apps with a redirect address, and is empty for about a minute after OAuth2Service starts.
+ * here: it is read from OAuth2Service's client list, matched by applicationId. That list comes from GET /clients,
+ * which this app reads with its own OAuth2 client credentials (OAuth2Service must list this app's ID in
+ * oauth2.clients.readers). An OAuth2Service without that endpoint (older versions) still publishes the list on
+ * its public /health page, so that is the fallback. The list only has apps with a redirect address, and is empty
+ * for about a minute after OAuth2Service starts.
  * Both answers are cached for a minute; a failure is never cached, and never breaks the page.
  */
 @Component
@@ -37,6 +42,7 @@ public class OAuth2Info {
 	private long clientsAt;
 	private Map<String, String> endpoints;
 	private long endpointsAt;
+	private int lastClientsStatus = 200;
 
 	public OAuth2Info(AppAdminConfig cfg) {
 		this.cfg = cfg;
@@ -47,9 +53,8 @@ public class OAuth2Info {
 		long now = System.currentTimeMillis();
 		if (clients.isEmpty() || now - clientsAt > TTL_MS) {
 			try {
-				JsonNode h = get(cfg.oauth2InternalUrl() + "/health");
 				Map<String, Client> m = new LinkedHashMap<>();
-				for (JsonNode c : h.path("clientIDs")) {
+				for (JsonNode c : clientList()) {
 					String id = c.path("applicationId").asText(""), cid = c.path("clientId").asText("");
 					if (!id.isBlank() && !cid.isBlank() && !"null".equals(cid)) {
 						String r = c.path("redirectUrl").asText("");
@@ -62,6 +67,25 @@ public class OAuth2Info {
 			}
 		}
 		return clients.get(appId);
+	}
+
+	/** The raw client list: GET /clients with this app's client credentials, or the /health list as a fallback. */
+	private JsonNode clientList() throws Exception {
+		String basic = "Basic " + Base64.getEncoder().encodeToString(
+				(cfg.clientId() + ":" + cfg.clientSecret()).getBytes(StandardCharsets.UTF_8));
+		HttpResponse<String> r = HTTP.send(HttpRequest.newBuilder(URI.create(cfg.oauth2InternalUrl() + "/clients"))
+				.timeout(Duration.ofSeconds(6)).header("Accept", "application/json").header("Authorization", basic)
+				.GET().build(), HttpResponse.BodyHandlers.ofString());
+		if (r.statusCode() == 200) {
+			JsonNode list = JSON.readTree(r.body());
+			if (list.isArray()) return list;
+		}
+		if (r.statusCode() != lastClientsStatus) {
+			lastClientsStatus = r.statusCode();
+			log.warn("GET /clients answered HTTP {}, using the /health list instead. Either OAuth2Service is older than "
+					+ "that endpoint, or this app's ID is not in its oauth2.clients.readers.", r.statusCode());
+		}
+		return get(cfg.oauth2InternalUrl() + "/health").path("clientIDs");
 	}
 
 	/** issuer, discovery, authorize, token, userinfo, jwks, logout: from the discovery document, or the usual paths. */
