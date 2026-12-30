@@ -40,6 +40,8 @@ appadmin.service.password=<its password>
 
 Register the app in Whydah with UAS access, an `OAUTH2_REDIRECT` ACL for `<base>/appadmin/callback`, and a role people get so they can sign in to it. It listens on `127.0.0.1:9893` under `/appadmin`; put it behind your reverse proxy at the same path.
 
+To show app owners their OAuth2 client ID and redirect address, the app reads OAuth2Service's `GET /clients` with its own OAuth2 client ID and secret. Add this app's application id to `oauth2.clients.readers` in OAuth2Service's settings. With an older OAuth2Service, it falls back to the list on OAuth2Service's public `/health` page.
+
 ## Health
 
 `GET /appadmin/health` is public and has the same shape as the other Whydah services' health pages: `Status` (`OK` when the app
